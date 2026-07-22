@@ -6,3 +6,7 @@ index-v-*.js
 CLAUDE.md
 __pycache__
 captcha/proxy_api.txt
+# PyInstaller 打包产物
+captcha/build/
+captcha/dist/
+captcha/*.spec

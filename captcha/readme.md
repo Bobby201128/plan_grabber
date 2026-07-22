@@ -51,3 +51,30 @@ Content-Type: application/json
 ```json
 {"status": "ok", "engine": "ddddocr"}
 ```
+
+### GET /time
+
+服务器时间同步（由 Python 端代理请求国家授时中心毫秒级接口，避开浏览器跨域）。
+多次采样取中位偏移，返回校准后的毫秒时间戳。
+
+```bash
+curl "http://127.0.0.1:9898/time?samples=5"
+```
+
+| 参数 | 默认 | 说明 |
+|------|------|------|
+| `samples` | 5 | 采样次数（1~10），越多越稳但越慢 |
+
+```json
+// 响应
+{
+  "success": true,
+  "server_time": 1784736492514,   // 校准后的服务器毫秒时间戳(UTC)
+  "rtt": 55,                       // 最佳样本往返延迟(ms)
+  "spread": 10,                    // 样本离散度(ms)，越小越可信
+  "samples": 5,
+  "source": "syiban_bjtime"
+}
+```
+
+时间源：`http://time.syiban.com/get_bjtime_syhaomiao.php`（响应体为 `Newtime` + base64 北京时间，UTC+8，精度到毫秒）。

@@ -363,6 +363,9 @@
     // ==================== 状态 ====================
     var state = {
         running: false,
+        // 测试流程进行中（runTestFlow）：仅用于放开 preview 的 state.running 守卫，
+        // 让测试能发送真实请求，但不进入正式抢购的 while(state.running) 重试循环。
+        testing: false,
         timer: null,
         captchaHandling: false,
         userInfo: null,
@@ -2023,8 +2026,9 @@
     // preview 是异步 HTTP，解第 N 个验证码时，前面 N-1 个 preview 已经在飞
 
     // 单次 preview（ticket 一次性使用，不可重试），检查 state.running 以便随时中止
+    // 测试流程(state.testing)下同样放行，保证「测试」能发送真实请求
     async function tryPreviewWithRetry(captchaResult, product) {
-        if (!state.running) return null;
+        if (!state.running && !state.testing) return null;
         var params = {
             productId: product.productId,
             ticket: captchaResult.ticket,
@@ -2037,7 +2041,7 @@
             log('接口', 'preview 失败: ' + e.message);
             return null;
         }
-        if (!state.running) return null;
+        if (!state.running && !state.testing) return null;
 
         if (resp.code === 200) {
             if (resp.data && !resp.data.soldOut) return resp.data;
@@ -2077,9 +2081,10 @@
     // 带 UI 记录的 preview（用于预存 token）
     // 返回 null 时，如果因售罄则附带返回调剂后的新产品
     async function tryPreviewWithRetryAndRecord(captchaResult, product, tokenObj) {
-        if (!state.running) return null;
-        await waitForAlignedPreviewSlot('预存'); // 防检测时对齐整10秒，控制每分钟请求数
-        if (!state.running) return null;
+        if (!state.running && !state.testing) return null;
+        // 测试流程跳过防检测对齐（直接发请求，不走限流循环）
+        if (!state.testing) await waitForAlignedPreviewSlot('预存'); // 防检测时对齐整10秒，控制每分钟请求数
+        if (!state.running && !state.testing) return null;
         tokenObj.previewSentTime = Date.now();
         tokenObj.productName = product.name;
         var params = {
@@ -2095,7 +2100,7 @@
             updateTokenDisplay();
             return null;
         }
-        if (!state.running) return null;
+        if (!state.running && !state.testing) return null;
 
         if (resp.code === 200) {
              if (resp.data && !resp.data.soldOut) {
@@ -2410,6 +2415,126 @@
         return false;
     }
 
+    // ==================== 测试流程（手动单次，跑完整链路） ====================
+    // 与 executePurchase 的单选套餐分支等价，但不进入 while(state.running) 重试循环，
+    // 跑一次即返回：优先用预存验证码 token，没有则现场解验证码 → preview → 锁单 → 支付二维码。
+    // 注意：与正式抢购一样发送真实请求，若当前套餐有货会创建真实可支付订单。
+    async function runTestFlow() {
+        // 守卫：抢购进行中或测试进行中时拒绝，避免与正式抢购/重复测试冲突
+        if (state.running) {
+            log('测试', '抢购进行中，请先停止');
+            updatePanelState('请先停止抢购', 'idle');
+            return;
+        }
+        if (state.testing) {
+            log('测试', '测试进行中，请稍候');
+            return;
+        }
+        state.testing = true;
+
+        // 前置检查：验证码 SDK（现场解验证码时需要；有预存 token 时也可跳过，但保留兜底）
+        if (!getTencentCaptcha()) {
+            log('测试', '验证码 SDK 未就绪，请稍后再试');
+            updatePanelState('SDK 未就绪', 'idle');
+            return;
+        }
+        // 前置检查：用户信息（锁单需要 customerId）
+        if (!state.customerNumber) {
+            log('测试', '未获取到用户信息，请确认已登录 bigmodel.cn');
+            updatePanelState('未登录', 'idle');
+            return;
+        }
+
+        var packageType = getSelectedPackageType();
+        var tier = getSelectedTier();
+        var product = PRODUCTS[packageType] && PRODUCTS[packageType][tier];
+        if (!product) {
+            log('测试', '未找到产品: ' + packageType + '/' + tier);
+            return;
+        }
+
+        // 锁单 → 支付二维码 / 原生支付弹窗（预存/现场两条路径共用）
+        async function finishWithLock(previewData) {
+            log('测试', 'preview 成功！¥' + previewData.thirdPartyAmount);
+            var lockResult = await tryLockOrder(previewData);
+            if (lockResult.success) {
+                log('测试', '锁单成功！bizId=' + previewData.bizId);
+                updatePanelState('测试成功，请扫码', 'success');
+                showPaymentQRPopup(lockResult.sign, previewData);
+            } else {
+                log('测试', '锁单失败: ' + (lockResult.msg || lockResult.code) + '，触发原生支付弹窗');
+                updatePanelState('锁单失败，见弹窗', 'idle');
+                await openPaymentDialog(previewData, product);
+            }
+        }
+
+        try {
+            log('测试', '目标: ' + product.name + '（⚠️有货将创建真实订单）');
+            clickPagePackageTab(product);
+            updatePanelState('测试中...', 'running');
+
+            // 路径 A：优先使用预存验证码 token（LIFO，与正式抢购一致）
+            var cachedTokens = getValidCachedTokens().reverse();
+            if (cachedTokens.length > 0) {
+                var token = cachedTokens[0];
+                token.previewSent = true;
+                if (!token.source) token.source = '测试';
+                token.productName = product.name;
+                token.previewSentTime = Date.now();
+                updateTokenDisplay();
+                log('测试', '使用预存 token 请求 preview...');
+
+                var cachedData = await tryPreviewWithRetryAndRecord(
+                    { ticket: token.ticket, randstr: token.randstr },
+                    product,
+                    token
+                );
+                if (cachedData) {
+                    var cachedLock = await tryLockOrder(cachedData);
+                    token.lockResult = { success: cachedLock.success, raw: cachedLock.raw };
+                    updateTokenDisplay();
+                    if (cachedLock.success) {
+                        log('测试', '锁单成功！bizId=' + cachedData.bizId);
+                        updatePanelState('测试成功，请扫码', 'success');
+                        showPaymentQRPopup(cachedLock.sign, cachedData);
+                    } else {
+                        log('测试', '锁单失败: ' + (cachedLock.msg || cachedLock.code) + '，触发原生支付弹窗');
+                        updatePanelState('锁单失败，见弹窗', 'idle');
+                        await openPaymentDialog(cachedData, product);
+                    }
+                    return;
+                }
+                log('测试', '预存 token preview 失败（' + (token.previewResult && token.previewResult.soldOut ? '售罄' : (token.previewResult && token.previewResult.code) || '失败') + '），转现场解验证码');
+            } else {
+                log('测试', '无可用预存 token，现场解验证码');
+            }
+
+            // 路径 B：现场解验证码 → 单次 preview → 锁单
+            log('测试', '弹出验证码...');
+            var captchaResult = await getCaptchaTicket();
+            if (!captchaResult || !captchaResult.ticket || captchaResult.ticket.length < 10) {
+                log('测试', '验证码返回无效 ticket，终止');
+                updatePanelState('验证码失败', 'idle');
+                return;
+            }
+            log('测试', '验证码通过，请求 preview...');
+
+            // 单次 preview（ticket 一次性使用，不可重试）
+            var data = await tryPreviewWithRetry(captchaResult, product);
+            if (!data) {
+                // tryPreviewWithRetry 内部已写日志；这里给个收尾状态
+                updatePanelState('preview 失败/售罄', 'idle');
+                return;
+            }
+            await finishWithLock(data);
+        } catch (e) {
+            log('测试', '异常: ' + e.message);
+            updatePanelState('测试异常', 'idle');
+        } finally {
+            state.testing = false;
+        }
+    }
+
     // ==================== 定时调度 ====================
     function getBuyTimeStr() {
         var el = document.getElementById('v2-buy-time');
@@ -2670,7 +2795,7 @@
             '<div class="v2-separator"></div>' +
             '<div class="v2-panel-row v2-btn-row">' +
             '<button id="v2-start-btn" class="v2-btn v2-btn-primary">开始抢购</button>' +
-            '<button id="v2-test-btn" class="v2-btn v2-btn-secondary" style="display:none;">测试验证码</button>' +
+            '<button id="v2-test-btn" class="v2-btn v2-btn-secondary">测试</button>' +
             '</div>' +
             '<div style="text-align:right;font-size:10px;color:#999;padding:2px 4px 0 0;">v2.3.3</div>' +
             '<div class="v2-log-area v2-log-hidden" id="v2-log-area"></div>' +
@@ -2933,16 +3058,12 @@
 
         document.getElementById('v2-test-btn').addEventListener('click', async function () {
             this.disabled = true;
-            this.textContent = '识别中...';
+            this.textContent = '测试中...';
             try {
-                log('测试', '弹出验证码...');
-                var result = await getCaptchaTicket();
-                log('测试', '验证码通过！ticket: ' + result.ticket.substring(0, 30) + '...');
-            } catch (e) {
-                log('测试', '失败: ' + e.message);
+                await runTestFlow();
             } finally {
                 this.disabled = false;
-                this.textContent = '测试验证码';
+                this.textContent = '测试';
             }
         });
 
