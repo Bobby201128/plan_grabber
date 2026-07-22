@@ -183,20 +183,18 @@ python ddddocr_server_win.py
 ## 文件结构
 
 ```
-glm-coding-grabber/
-├── index.js              # 油猴脚本（合并后单文件）
+plan_grabber/
+├── index.js              # 油猴脚本 - 纯验证码识别助手（支持旧版/新版-dy 点选）
+├── index-v2.js           # 油猴脚本 - 完整抢购流程（纯接口模式）
 ├── README.md             # 本文件
+├── UPDATE.md             # 更新日志（v2.x）
 ├── doc/                  # 安装截图
-│   ├── 1.脚本设置.png
-│   ├── 2.脚本设置.png
-│   ├── 4.运行验证码识别程序.png
-│   ├── 5.允许重定向.png
-│   └── 6.效果验证.png
 └── captcha/
     ├── ddddocr_server.py     # 本地验证码识别服务（macOS / Linux）
-    ├── ddddocr_server_win.py # 本地验证码识别服务（Windows 字体扩展版）
+    ├── ddddocr_server_win.py # 本地验证码识别服务（Windows 字体扩展版，跨平台推荐）
+    ├── build_exe.bat         # 一键打包为单文件 exe
     ├── requirements.txt      # Python 依赖
-    └── readme.md             # 验证码服务详细说明
+    └── readme.md             # 验证码服务详细说明（含 /click、/health、/time 接口）
 ```
 ## 免责声明
 

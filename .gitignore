@@ -4,6 +4,9 @@ Thumbs.db
 www.bigmodel.cn/
 index-v-*.js
 CLAUDE.md
+AGENTS.md
+agents.md
+.zcode/
 __pycache__
 captcha/proxy_api.txt
 # PyInstaller 打包产物
